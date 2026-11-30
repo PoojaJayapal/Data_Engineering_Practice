@@ -1,0 +1,123 @@
+# Azure DevOps pipeline - Retail Sales Performance Dashboard (Week 5)
+# Runs the full analysis every week, logs the 5 lowest-performing stores
+# and publishes the output files.
+#
+# Folder names below assume the repo layout Week_2/, Week_3/, Week_5/.
+# Change the variables if your folders are named differently.
+
+# No run on every push - this pipeline only runs on the weekly schedule
+# (or when started manually from the Azure DevOps UI).
+trigger: none
+pr: none
+
+schedules:
+  - cron: "0 6 * * 1"            # every Monday at 06:00 UTC
+    displayName: Weekly sales analysis (Monday 6 AM UTC)
+    branches:
+      include:
+        - main
+    always: true                 # run even if there are no new commits
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  pythonVersion: "3.11"
+  week2Dir: Week_2
+  week3Dir: Week_3
+  week5Dir: Week_5
+
+steps:
+  # 1. Get the code from the repository
+  - checkout: self
+
+  # 2. Python environment
+  - task: UsePythonVersion@0
+    displayName: Set up Python $(pythonVersion)
+    inputs:
+      versionSpec: $(pythonVersion)
+
+  # 3. Java is needed by PySpark (already installed on ubuntu-latest)
+  - script: java -version
+    displayName: Check Java
+
+  # 4. Install libraries
+  - script: |
+      python -m pip install --upgrade pip
+      pip install pandas numpy pyspark
+    displayName: Install pandas, numpy and pyspark
+
+  # 5. Week 2 - clean the data and calculate revenue, discount, profit
+  - script: python sales_analysis.py
+    workingDirectory: $(week2Dir)
+    displayName: Run Week 2 - pandas/numpy cleaning and summary
+
+  # 6. Week 3 - PySpark: underperforming products and store summary
+  - script: python store_insights.py
+    workingDirectory: $(week3Dir)
+    displayName: Run Week 3 - PySpark store insights
+
+  # 7. Find the 5 lowest-performing stores and write them to a CSV and a log file
+  - script: |
+      mkdir -p $(week5Dir)/output
+      python - <<'EOF'
+      import pandas as pd
+      from datetime import datetime
+
+      stores = pd.read_csv("$(week3Dir)/output/store_summary.csv")
+      bottom5 = stores.nsmallest(5, "avg_monthly_revenue")
+      bottom5.to_csv("$(week5Dir)/output/bottom5_stores.csv", index=False)
+
+      lines = [f"Weekly report generated: {datetime.utcnow():%Y-%m-%d %H:%M} UTC",
+               "Top 5 lowest performing stores (by average monthly revenue):"]
+      for rank, row in enumerate(bottom5.itertuples(), start=1):
+          lines.append(f"{rank}. Store {row.store_id} - avg monthly revenue {row.avg_monthly_revenue:,.2f}")
+
+      with open("$(week5Dir)/output/bottom5_stores.log", "w") as f:
+          f.write("\n".join(lines) + "\n")
+
+      print("\n".join(lines))
+      EOF
+    displayName: Log top 5 lowest performing stores
+
+  # 8. (Optional) Email the log. Needs an SMTP server and secret variables
+  #    SMTP_HOST, SMTP_USER and SMTP_PASSWORD set in the pipeline settings.
+  #    Azure DevOps has no built-in email task, so this uses a small script.
+  # - script: |
+  #     python - <<'EOF'
+  #     import smtplib, os
+  #     from email.message import EmailMessage
+  #     msg = EmailMessage()
+  #     msg["Subject"] = "Weekly retail report - lowest performing stores"
+  #     msg["From"] = os.environ["SMTP_USER"]
+  #     msg["To"] = "team@example.com"
+  #     msg.set_content(open("$(week5Dir)/output/bottom5_stores.log").read())
+  #     with smtplib.SMTP_SSL(os.environ["SMTP_HOST"], 465) as s:
+  #         s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
+  #         s.send_message(msg)
+  #     EOF
+  #   env:
+  #     SMTP_HOST: $(SMTP_HOST)
+  #     SMTP_USER: $(SMTP_USER)
+  #     SMTP_PASSWORD: $(SMTP_PASSWORD)
+  #   displayName: Email the lowest performing stores
+
+  # 9. Collect the output files
+  - task: CopyFiles@2
+    displayName: Collect output files
+    inputs:
+      Contents: |
+        $(week2Dir)/output/cleaned_sales.csv
+        $(week3Dir)/output/underperforming_products.csv
+        $(week3Dir)/output/store_summary.csv
+        $(week5Dir)/output/bottom5_stores.csv
+        $(week5Dir)/output/bottom5_stores.log
+      TargetFolder: $(Build.ArtifactStagingDirectory)
+      flattenFolders: true
+
+  # 10. Publish them so they can be downloaded from the pipeline run
+  - task: PublishPipelineArtifact@1
+    displayName: Publish weekly sales insights
+    inputs:
+      targetPath: $(Build.ArtifactStagingDirectory)
+      artifact: weekly-sales-insights
