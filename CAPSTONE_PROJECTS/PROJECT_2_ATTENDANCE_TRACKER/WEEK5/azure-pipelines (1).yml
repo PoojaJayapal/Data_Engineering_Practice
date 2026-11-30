@@ -1,0 +1,54 @@
+# ============================================
+# Employee Attendance Tracker - Azure Pipeline
+# Runs every Monday at 8:00 AM automatically
+# ============================================
+
+# ---------- Schedule: Every Monday 8AM ----------
+schedules:
+  - cron: "0 8 * * 1"
+    displayName: "Weekly Monday Run"
+    branches:
+      include:
+        - main
+    always: true
+
+# ---------- Trigger on push to main ----------
+trigger:
+  - main
+
+# ---------- Agent ----------
+pool:
+  vmImage: "ubuntu-latest"
+
+# ---------- Pipeline Steps ----------
+steps:
+
+  # Step 1: Use Python 3.10
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: "3.10"
+    displayName: "Set up Python 3.10"
+
+  # Step 2: Install dependencies
+  - script: |
+      pip install pandas numpy pyspark
+    displayName: "Install Dependencies"
+
+  # Step 3: Run attendance analysis
+  - script: |
+      python attendance_spark.py
+    displayName: "Run Attendance Analysis"
+    workingDirectory: "$(Build.SourcesDirectory)/Week_3"
+
+  # Step 4: Generate attendance report
+  - script: |
+      python generate_report.py
+    displayName: "Generate Attendance Report"
+    workingDirectory: "$(Build.SourcesDirectory)/Week_5"
+
+  # Step 5: Publish output report as artifact
+  - task: PublishBuildArtifacts@1
+    inputs:
+      pathToPublish: "$(Build.SourcesDirectory)/Week_5/attendance_report.md"
+      artifactName: "AttendanceReport"
+    displayName: "Publish Attendance Report"
